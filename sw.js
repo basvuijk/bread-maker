@@ -1,5 +1,5 @@
 /* Keeps a complete copy of the app. A new version is fetched as a whole and used from the next start */
-const PREFIX = 'bread-maker-', NAME = PREFIX + '8fd7eb953e';
+const PREFIX = 'bread-maker-', NAME = PREFIX + '965ea74a3e';
 const FILES = ["./", "app.js", "recipes.js", "icons.js", "offline.js", "gsf.woff2", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 
 self.addEventListener('install', (e) => {

@@ -156,6 +156,7 @@ body[data-sky=dusk] .tile.lit,body[data-sky=night] .tile.lit{background:radial-g
 .steps{list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:11px}
 .steps li{counter-increment:s;display:grid;grid-template-columns:30px minmax(0,1fr);gap:10px}
 .steps li::before{content:counter(s);width:30px;height:30px;border-radius:50%;background:var(--soft2);display:flex;align-items:center;justify-content:center;font-weight:640;font-size:16px}
+.swr{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:10px}.swr h2{margin:0}.steps .pill{margin-top:10px}.steps a{color:inherit;font-weight:640}.code{display:inline-block;margin-top:6px;padding:8px 12px;border-radius:12px;background:var(--soft);overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}.belly{margin-left:auto;background:var(--card)}
 .tip{display:flex;gap:10px;margin-top:12px}
 .tip:first-child{margin-top:0}
 
@@ -237,6 +238,6 @@ body[data-sky=dusk] .tile.lit,body[data-sky=night] .tile.lit{background:radial-g
 <div class="toast" id="toast" role="status"></div>
 <script src="icons.js"></script>
 <script src="recipes.js"></script>
-<script src="app.js"></script>
+<script>window.WEBAPP=true</script><script src="app.js"></script>
 <script src="offline.js"></script>
 </body></html>

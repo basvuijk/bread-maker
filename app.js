@@ -19,7 +19,7 @@ const CATS = [['bread', 'Bread', 'loaf'], ['dough', 'Dough', 'pizza'], ['gf', 'G
 
 /* ---------- state, kept in this browser */
 const KEY = 'bread-maker-panel-1';
-let S = { v: 'home', r: 'white', z: {}, cr: {}, done: {}, have: ['wflour', 'yeast', 'salt', 'sugar', 'butter', 'oil', 'milk', 'egg'], fresh: 1, list: {}, run: null, plan: null, later: 0, cat: 'all', f: {}, q: '', seen: 'olive' };
+let S = { v: 'home', r: 'white', z: {}, cr: {}, done: {}, have: ['wflour', 'yeast', 'salt', 'sugar', 'butter', 'oil', 'milk', 'egg'], fresh: 1, list: {}, run: null, plan: null, later: 0, awake: true, ntfy: { on: false, code: '', sent: {} }, cat: 'all', f: {}, q: '', seen: 'olive' };
 const take = (d) => { if (d && typeof d === 'object' && R[d.r]) S = { ...S, ...d }; };
 try { take(JSON.parse(localStorage.getItem(KEY))); } catch (e) { /* first visit */ }
 /* The iOS app sets window.PanelHost: it keeps the state on the phone and sends the alerts. In a browser it is not there */
@@ -28,9 +28,10 @@ take(HOST?.state);
 if (S.run && !R[S.run.r]) S.run = null;
 if (S.plan && !canLater(R[S.plan.r])) S.plan = null;
 if (!R[S.seen]) S.seen = 'olive';
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* works without */ } host(); };
+const store = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* works without */ } };
+const save = () => { store(); host(); };
 
-/* Keep the screen on while you weigh, where the browser allows it */
+/* Keep the screen on while the app is open, where the browser allows it */
 let lock = null;
 async function stayOn(on) {
   if (HOST || !navigator.wakeLock) return;
@@ -39,30 +40,55 @@ async function stayOn(on) {
     if (!on && lock) { const l = lock; lock = null; await l.release(); }
   } catch (e) { /* not allowed here */ }
 }
+/* Alerts for the web app: ntfy.sh keeps each message until its time and sends it to the free ntfy app.
+   Off until the person turns it on. The code (topic) is random, because whoever knows it can read the messages */
+const NTFY = window.WEBAPP && !HOST ? 'https://ntfy.sh/' : '';
+const alertsOn = () => !!(HOST || (NTFY && S.ntfy.on));
+const newCode = () => 'brood-' + [...crypto.getRandomValues(new Uint8Array(16))].map((x) => 'abcdefghjkmnpqrstuvwxyz23456789'[x % 31]).join('');
+const post = (path, o) => fetch(NTFY + S.ntfy.code + path, o).then((x) => { if (!x.ok) throw new Error(x.status); });
+let syncing = false, wait;
+function sync() { if (NTFY && S.ntfy.code) { clearTimeout(wait); wait = setTimeout(doSync, 900); } }
+async function doSync() {
+  if (syncing) return sync();
+  syncing = true;
+  const n = S.ntfy, t = Date.now(), want = Object.fromEntries((n.on ? alerts() : []).filter((x) => x.at > t + 15000).map((x) => [x.id + '-' + x.set.toString(36), x]));
+  let bad = false;
+  try {
+    for (const k of Object.keys(n.sent)) if (!want[k]) { if (n.sent[k] > t) await post('/' + k, { method: 'DELETE' }); delete S.ntfy.sent[k]; }
+    for (const k in want) if (n.sent[k] !== want[k].at) {
+      await post('/' + k, { method: 'POST', body: want[k].body, headers: { Title: want[k].title, At: String(Math.round(want[k].at / 1000)), Priority: 'high' } });
+      S.ntfy.sent[k] = want[k].at;
+    }
+  } catch (e) { bad = true; }
+  syncing = false;
+  if (bad !== !!S.ntfy.bad) { S.ntfy.bad = bad; if (bad) toast('Alerts could not be set. This is tried again when you are online'); if (S.v === 'alerts') { draw(); return; } }
+  store();
+}
+
 let sent = '';
 function host() {
-  const weighing = S.v === 'make' && !S.run && doneOf(R[S.r]).length > 0;
-  stayOn(weighing);
+  stayOn(S.awake);
+  sync();
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', { day: '#A9D0E4', gold: '#B4CCE2', dusk: '#14293F', night: '#0E1A29' }[sky()]);
   if (!HOST) return;
   HOST.save(JSON.stringify(S));
   HOST.night(['dusk', 'night'].includes(sky()));
-  HOST.awake(weighing);
+  HOST.awake(S.awake);
   const a = alerts(), j = JSON.stringify(a);
   if (j !== sent) { sent = j; HOST.alerts(a); }
 }
 function alerts() {
-  const p = S.plan, q = p && R[p.r], out = q ? [
+  const stamp = (l, set) => l.map((x) => ({ ...x, set })), p = S.plan, q = p && R[p.r], out = stamp(q ? [
     { id: 'plan', at: comeBack(q, p.ready), title: 'Set the bread maker', body: `${q.n}, menu ${q.m}, timer ${colon((p.ready - comeBack(q, p.ready)) / MIN)}. Ready at ${hm(p.ready)}` },
     { id: 'last', at: p.ready - (q.min + 20) * MIN, title: 'Last chance for ' + low(q.n), body: `Press start within 20 minutes to have it ready at ${hm(p.ready)}` },
-  ].filter((x) => x.at > p.set && (x.id === 'plan' || (x.at > comeBack(q, p.ready) + 30 * MIN && new Date(x.at).getHours() >= 8 && new Date(x.at).getHours() < 22))) : [];
+  ].filter((x) => x.at > p.set && (x.id === 'plan' || (x.at > comeBack(q, p.ready) + 30 * MIN && new Date(x.at).getHours() >= 8 && new Date(x.at).getHours() < 22))) : [], p?.set || 0);
   if (!S.run) return out;
   const u = S.run, r = R[u.r], b = MENU[r.m].beep, text = beepText(r, u.begin), w = takeOut(r), hot = MENU[r.m].ph[3];
-  return [...out, ...[
+  return [...out, ...stamp([
     b?.at && text && { id: 'beep', at: u.begin + (b.at - 1) * MIN, title: r.n + ': almost time to help', body: text },
     { id: 'ready', at: u.ready, title: r.n + ' is ready', body: w === 'bread' ? 'Take it out now with dry oven gloves and let it cool on a rack' : hot ? 'The pan is hot, so use dry oven gloves' : 'Time for the next step' },
     (w === 'bread' || w === 'cake') && { id: 'late', at: u.ready + 10 * MIN, title: 'Is the ' + w + ' out of the pan?', body: 'Left in the pan it gets damp. Tap “It is out” to stop this reminder' },
-  ].filter((x) => x && x.at > (u.set || 0))];
+  ].filter((x) => x && x.at > (u.set || 0)), u.set || 0)];
 }
 
 /* ---------- recipe helpers */
@@ -184,7 +210,7 @@ function runCard(full) {
 }
 function planCard(full) {
   const r = R[S.plan.r], L = laterFor(r), at = comeBack(r, L), wait = tooEarly(r, L), x = B('unplan', 'Drop the plan', 'pill');
-  if (wait) return nowCard('night', 'moon', `<h2>${esc(r.n)}: press start at ${hm(at)}${day(at)}</h2><p>Ready at ${hm(L)}${day(L)}, with the timer on ${colon((L - at) / MIN)}. ${HOST ? 'You get an alert when it is time' : 'Your home page shows it when it is time'}</p>`, (full ? '' : B('open:' + r.id, 'Open', 'pill go')) + x);
+  if (wait) return nowCard('night', 'moon', `<h2>${esc(r.n)}: press start at ${hm(at)}${day(at)}</h2><p>Ready at ${hm(L)}${day(L)}, with the timer on ${colon((L - at) / MIN)}. ${alertsOn() ? 'You get an alert when it is time' : 'Your home page shows it when it is time'}</p>`, (full ? '' : B('open:' + r.id, 'Open', 'pill go')) + x);
   return nowCard('warm', 'timer', `<h2>Time to set ${esc(low(r.n))}</h2><p>Timer ${colon(timerSet(r, L))}, ready at ${hm(L)}${day(L)}${L > S.plan.ready ? `. ${hm(S.plan.ready)} can no longer be reached` : ''}</p>`, B('open:' + r.id, 'Fill the machine', 'pill go') + x);
 }
 const head = (h, extra = '') => `<header class="head"><h1>${h}</h1>${extra}<span class="hc n" data-clock>${hm(now())}</span></header>`;
@@ -205,7 +231,7 @@ function home() {
   const busy = S.run?.r === cur.id, card = S.run ? runCard() : S.plan ? planCard() : suggest();
   const bars = ['pizza', 'whiteq', 'white', 'whole', 'french'].map((id) => { const r = R[id], ph = MENU[r.m].ph, sum = ph.reduce((a, b) => a + b);
     return B('open:' + id, `<b class="ell">${esc(r.n)}</b><span class="tr"><span class="bar" style="width:${(r.min / 340 * 78).toFixed(1)}%"><i style="width:${(ph[3] / sum * 100).toFixed(1)}%"></i></span><b class="n">${hm(Date.now() + r.min * MIN)}</b></span>`, 'rw'); }).join('');
-  return `<div class="view"><div class="top"><div class="clock" data-clock>${hm(d)}</div><div><div class="date">${d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</div><div class="s">${S.run ? 'The bread maker is busy' : 'The bread maker is free'}</div></div></div>
+  return `<div class="view"><div class="top"><div class="clock" data-clock>${hm(d)}</div><div><div class="date">${d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</div><div class="s">${S.run ? 'The bread maker is busy' : 'The bread maker is free'}</div></div>${NTFY || navigator.wakeLock ? B('go:alerts', ic('bell') + (NTFY ? (S.ntfy.on ? 'Alerts on' : 'Alerts off') : 'Screen'), 'pill belly') : ''}</div>
 <div class="home fill">${card}
 <section class="card ahead"><h2>Start now, ready at</h2><div class="rows">${bars}</div><div class="lg"><span>Rest, knead, rise</span><span>Bake</span></div></section>
 <div class="tiles">
@@ -250,7 +276,7 @@ function makeCard(r) {
   if (nx !== null) { const i = items(r).find((x) => x.k === nx), left = early(r).filter((x) => !d.includes(x.k)).length;
     return nowCard('warm', i.where === 'b' ? 'bowl' : 'scale', `<p style="margin:0">Next, ${PLACE[i.where]}</p><div class="amt">${esc(i.q)}</div><h2>${esc(nm(i.id))}</h2>${i.note ? `<p>${esc(i.note)}</p>` : ''}${/tsp|tbsp/.test(i.man[zi(r)]) ? `<p>${esc(i.man[zi(r)])} in the manual</p>` : ''}`, B('tick:' + i.k, ic('check') + (left > 1 ? 'It is in' : 'Last one, it is in'), 'pill go') + undo); }
   const L = laterFor(r), m = MENU[r.m], c = crustOf(r), z = r.sizes[zi(r)];
-  if (tooEarly(r, L)) return nowCard('night', 'moon', `<h2>All in, but wait until ${hm(comeBack(r, L))}${day(comeBack(r, L))}</h2><p>The machine's timer cannot reach that far yet. Then it can make ${hm(L)}${day(L)}</p>`, B('plan', ic('bell') + (HOST ? 'Remind me' : 'Plan it'), 'pill go') + undo);
+  if (tooEarly(r, L)) return nowCard('night', 'moon', `<h2>All in, but wait until ${hm(comeBack(r, L))}${day(comeBack(r, L))}</h2><p>The machine's timer cannot reach that far yet. Then it can make ${hm(L)}${day(L)}</p>`, B('plan', ic('bell') + (alertsOn() ? 'Remind me' : 'Plan it'), 'pill go') + undo);
   const set = [m.size && z ? 'size ' + z : '', c ? low(crusts[c]) + ' crust' : '', m.set ? 'time ' + colon(r.min) : '', L ? 'timer ' + colon(timerSet(r, L)) : ''].filter(Boolean).join(', ');
   return nowCard('air', 'oven', `<h2>All in. Set menu ${r.m}</h2><p>${set ? set[0].toUpperCase() + set.slice(1) + '. ' : ''}Wipe the pan, put it back, close the lid and press start. Ready at ${hm(L || Date.now() + r.min * MIN)}${L ? day(L) : ''}</p>`, B('start', ic('timer') + 'I pressed start', 'pill go') + undo);
 }
@@ -268,7 +294,7 @@ function make() {
   const seg = (a, l, on) => `<div class="seg">${l.map(([v, t]) => B(a + ':' + v, t, 'key ' + (v === on ? 'on' : ''), `aria-pressed="${v === on}"`)).join('')}</div>`;
   const sets = `<section class="card box"><h2>On the machine: menu ${r.m}, ${low(m.n)}</h2>
 ${r.crust ? `<div class="setr"><span class="lbl">Crust</span>${seg('crust', [...r.crust].map((k) => [k, crusts[k]]), c)}</div>` : ''}
-${m.set ? `<div class="setr"><span class="lbl">Time</span><div class="stp"><b class="n">${colon(r.min)}</b><span class="s">Set this yourself</span></div></div>` : canLater(r) ? `<div class="setr"><span class="lbl">Ready</span>${seg('later', [['0', 'As soon as possible'], ['1', 'Later']], L ? '1' : '0')}</div>${L ? `<div class="setr"><span class="lbl wl">Ready at</span><div class="stp">${B('shift:-30', ic('minus'), 'round', 'aria-label="Half an hour earlier"')}<b class="n" id="when">${hm(L)}${day(L)}</b>${B('shift:30', ic('add'), 'round', 'aria-label="Half an hour later"')}</div></div><input class="slide" id="slide" type="range" aria-label="Ready at" min="${Math.ceil((Date.now() + r.min * MIN) / HALF)}" max="${Math.floor((Date.now() + AHEAD * 60 * MIN) / HALF)}" value="${Math.round(L / HALF)}">${tooEarly(r, L) ? `<p class="s" style="margin:4px 0 10px">The machine's own timer goes up to ${m.timer} hours, so press start at <b>${hm(comeBack(r, L))}${day(comeBack(r, L))}</b>. Fill the pan then too, so nothing stands longer than the machine allows</p>${S.plan?.r === r.id ? '' : B('plan', ic('bell') + (HOST ? 'Remind me at ' : 'Plan it for ') + hm(comeBack(r, L)), 'pill solid')}` : ''}${by('h').length ? '<p class="s">You need to be there when it beeps</p>' : ''}` : ''}` : ''}
+${m.set ? `<div class="setr"><span class="lbl">Time</span><div class="stp"><b class="n">${colon(r.min)}</b><span class="s">Set this yourself</span></div></div>` : canLater(r) ? `<div class="setr"><span class="lbl">Ready</span>${seg('later', [['0', 'As soon as possible'], ['1', 'Later']], L ? '1' : '0')}</div>${L ? `<div class="setr"><span class="lbl wl">Ready at</span><div class="stp">${B('shift:-30', ic('minus'), 'round', 'aria-label="Half an hour earlier"')}<b class="n" id="when">${hm(L)}${day(L)}</b>${B('shift:30', ic('add'), 'round', 'aria-label="Half an hour later"')}</div></div><input class="slide" id="slide" type="range" aria-label="Ready at" min="${Math.ceil((Date.now() + r.min * MIN) / HALF)}" max="${Math.floor((Date.now() + AHEAD * 60 * MIN) / HALF)}" value="${Math.round(L / HALF)}">${tooEarly(r, L) ? `<p class="s" style="margin:4px 0 10px">The machine's own timer goes up to ${m.timer} hours, so press start at <b>${hm(comeBack(r, L))}${day(comeBack(r, L))}</b>. Fill the pan then too, so nothing stands longer than the machine allows</p>${S.plan?.r === r.id ? '' : B('plan', ic('bell') + (alertsOn() ? 'Remind me at ' : 'Plan it for ') + hm(comeBack(r, L)), 'pill solid')}` : ''}${by('h').length ? '<p class="s">You need to be there when it beeps</p>' : ''}` : ''}` : ''}
 <div class="ph">${m.ph.map((p, i) => (p ? `<i class="${i === 3 ? 'bk' : ''}" style="flex:${p}"></i>` : '')).join('')}</div>
 <div class="phl">${m.set ? '' : '<span>About</span>'}${m.set ? `<span>${lab[m.ph.findIndex(Boolean)]} <b>${dur(r.min)}</b></span>` : m.ph.map((p, i) => (p ? `<span>${lab[i]} <b>${dur(Math.round(p / sum * r.min / 5) * 5 || p)}</b></span>` : '')).join('')}</div></section>`;
   const li = (a) => `<ol class="steps">${a.map((s) => `<li><span>${esc(s)}</span></li>`).join('')}</ol>`;
@@ -302,8 +328,20 @@ function help() {
   return `<div class="view">${head('What went wrong', '<span class="s grow">Causes and fixes from the manual</span>')}<div class="fill scr" data-scroll="help"><div class="helps">${HELP.map(([q, g, a]) => `<details class="card qa"><summary><span>${esc(q)}</span>${ic('add')}</summary><dl>${a.map(([c, f]) => `<dt>${esc(c)}</dt><dd>${esc(f)}</dd>`).join('')}</dl></details>`).join('')}</div></div></div>`;
 }
 
+/* ---------- alerts and screen */
+function alertsPage() {
+  if (NTFY && !S.ntfy.code) S.ntfy.code = newCode();
+  const n = S.ntfy, seg = (a, on) => `<div class="seg" style="width:190px;flex:none">${[['1', 'On'], ['0', 'Off']].map(([v, t]) => B(a + ':' + v, t, 'key ' + ((v === '1') === !!on ? 'on' : ''), `aria-pressed="${(v === '1') === !!on}"`)).join('')}</div>`;
+  const li = (h) => `<li><span>${h}</span></li>`;
+  return `<div class="view">${head('Alerts and screen', '<span class="s grow"></span>')}<div class="fill scr" data-scroll="al"><div class="make" style="align-items:start">
+${NTFY ? `<section class="card box"><div class="swr"><h2>Alerts</h2>${seg('ntfy', n.on)}</div><p class="s">Before the beep, when it is ready and when it is time to press start. Also when this app is closed${n.bad ? '<br><b>Not sent yet. It is tried again when you are online</b>' : ''}</p>
+<ol class="steps" style="margin-top:16px">${li('Get the free app <a href="https://apps.apple.com/nl/app/ntfy/id1625396347" target="_blank" rel="noopener">ntfy from the App Store</a> and allow its notifications')}${li(`In ntfy, tap + and paste your own code as the topic<br><b class="code">${esc(n.code)}</b><br>${B('code', ic('copy') + 'Copy code', 'pill')}`)}${li(`Turn alerts on here and send a test<br>${B('test', ic('bell') + 'Send a test', 'pill')}`)}</ol>
+<p class="tip">${ic('bell', 22)}<span>The name of the recipe and the time go through ntfy.sh, a free service. Keep the code to yourself, because whoever has it can read them</span></p></section>` : ''}
+<section class="card box"><div class="swr"><h2>Keep the screen on</h2>${seg('awake', S.awake)}</div><p class="s">The screen stays on while this app is open. It uses more battery, and needs iOS 18.4 or later on an iPhone</p></section></div></div></div>`;
+}
+
 /* ---------- draw */
-const V = { home, recipes, make, pantry, help };
+const V = { home, recipes, make, pantry, help, alerts: alertsPage };
 const RAIL = [['home', 'Home', 'home'], ['recipes', 'Recipes', 'book'], ['make', 'Make', 'loaf'], ['pantry', 'Pantry', 'shelf'], ['help', 'Help', 'help']];
 let justK = null, last = '';
 function draw(top) {
@@ -320,7 +358,7 @@ function draw(top) {
 }
 let tt; let undoFn = null;
 function toast(t, undo) { undoFn = undo || null; $('toast').innerHTML = `<span>${esc(t)}</span>${undo ? B('undo', 'Undo', 'pill') : '<span></span>'}`; $('toast').classList.add('on'); clearTimeout(tt); tt = setTimeout(() => $('toast').classList.remove('on'), 5000); }
-const snap = () => { const c = JSON.stringify(S); return () => { S = JSON.parse(c); draw(); }; };
+const snap = () => { const c = JSON.stringify(S); return () => { const n = S.ntfy; S = { ...JSON.parse(c), ntfy: n }; draw(); }; };
 const go = (v) => { S.v = v; if (location.hash !== '#' + v) try { history.replaceState(null, '', '#' + v); } catch (e) { /* framed */ } draw(true); };
 
 const DO = {
@@ -348,8 +386,13 @@ const DO = {
   unlist(id) { const u = snap(); delete S.list[id]; draw(); toast(R[id].n + ' is off the list', u); },
   jar(id) { const i = S.have.indexOf(id), u = snap(); S.fresh = 0; if (i < 0) S.have.push(id); else S.have.splice(i, 1); draw(); if (i < 0 && Object.keys(S.list).length) toast(nm(id) + ' is in the pantry', u); },
   copy() { const t = toBuy().map((x) => `${ING[x.id][1]} (${nm(x.id)})${x.q ? ': ' + x.q : ''}`).join('\n'); if (HOST) { HOST.copy(t); toast('List copied'); return; } const p = navigator.clipboard?.writeText(t); (p || Promise.reject()).then(() => toast('List copied'), () => toast('Copying is blocked here')); },
+  awake(v) { S.awake = v === '1'; draw(); },
+  ntfy(v) { S.ntfy.on = v === '1'; draw(); toast(S.ntfy.on ? 'Alerts are on. Send a test to check' : 'Alerts are off'); },
+  code() { const p = navigator.clipboard?.writeText(S.ntfy.code); (p || Promise.reject()).then(() => toast('Code copied'), () => toast('Press and hold the code to copy it')); },
+  test() { post('', { method: 'POST', body: 'Alerts from the bread maker app work', headers: { Title: 'Bread maker', Priority: 'high' } }).then(() => toast('Sent. It should arrive within a few seconds'), () => toast('Not sent. Check your internet connection')); },
   undo() { $('toast').classList.remove('on'); undoFn?.(); },
 };
+document.addEventListener('pointerup', () => stayOn(S.awake));
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-a]'); if (!b) return; const [a, ...x] = b.dataset.a.split(':'); DO[a](...x); });
 document.addEventListener('input', (e) => { if (e.target.id === 'slide') { const t = e.target.value * HALF; $('when').textContent = hm(t) + day(t); } });
 document.addEventListener('change', (e) => { if (e.target.id === 'slide') { sliding = false; DO.at(e.target.value * HALF); } });
